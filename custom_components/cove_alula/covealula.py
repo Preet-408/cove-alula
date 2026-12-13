@@ -96,6 +96,13 @@ class CoveAlulaAuthError(CoveAlulaError):
     """Login / token failure (bad credentials, invalid_client, etc.)."""
 
 
+# Network-level failures (DNS, refused/reset connections, TLS, socket timeouts). They are
+# temporary, so they become CoveAlulaError (HA retries setup / keeps last state), never
+# CoveAlulaAuthError (which would ask Preet to re-enter his Cove login).
+NETWORK_ERRORS: tuple[type[BaseException], ...] = (aiohttp.ClientError, OSError, asyncio.TimeoutError)
+
+
+
 def _pin_to_array(pin: str) -> list[str]:
     """'1234' -> ['1','2','3','4'] as the panel expects."""
     return list(str(pin).strip())
@@ -487,17 +494,20 @@ class CoveAlulaClient:
             "Content-Type": "application/x-www-form-urlencoded",
             "User-Agent": USER_AGENT,
         }
-        async with session.post(TOKEN_URL, data=data, headers=headers) as resp:
-            text = await resp.text()
-            if resp.status == 429:
-                retry = resp.headers.get("Retry-After", "?")
-                raise CoveAlulaAuthError(f"rate limited (HTTP 429), retry after {retry}s")
-            if resp.status >= 400:
-                raise CoveAlulaAuthError(f"token request failed HTTP {resp.status}: {text[:300]}")
-            try:
-                payload = json.loads(text)
-            except ValueError as err:
-                raise CoveAlulaAuthError(f"bad token response: {text[:200]}") from err
+        try:
+            async with session.post(TOKEN_URL, data=data, headers=headers) as resp:
+                text = await resp.text()
+                status, retry = resp.status, resp.headers.get("Retry-After", "?")
+        except NETWORK_ERRORS as err:
+            raise CoveAlulaError(f"token request network error: {err!r}") from err
+        if status == 429:
+            raise CoveAlulaAuthError(f"rate limited (HTTP 429), retry after {retry}s")
+        if status >= 400:
+            raise CoveAlulaAuthError(f"token request failed HTTP {status}: {text[:300]}")
+        try:
+            payload = json.loads(text)
+        except ValueError as err:
+            raise CoveAlulaAuthError(f"bad token response: {text[:200]}") from err
         if "access_token" not in payload:
             raise CoveAlulaAuthError(f"no access_token in response: {payload}")
         self._token.update_from_response(payload)
@@ -524,20 +534,24 @@ class CoveAlulaClient:
         }
         if json_body is not None:
             headers["Content-Type"] = "application/json; charset=utf-8"
-        async with session.request(method, url, headers=headers, json=json_body) as resp:
-            text = await resp.text()
-            if resp.status == 401 and retry_auth:
-                async with self._auth_lock:
-                    await self._refresh_or_login()
-                return await self._rest(method, path, json_body=json_body, retry_auth=False)
-            if resp.status >= 400:
-                raise CoveAlulaError(f"{method} {path} -> HTTP {resp.status}: {text[:300]}")
-            if not text:
-                return None
-            try:
-                return json.loads(text)
-            except ValueError:
-                return text
+        try:
+            async with session.request(method, url, headers=headers, json=json_body) as resp:
+                text = await resp.text()
+                status = resp.status
+        except NETWORK_ERRORS as err:
+            raise CoveAlulaError(f"{method} {path} network error: {err!r}") from err
+        if status == 401 and retry_auth:
+            async with self._auth_lock:
+                await self._refresh_or_login()
+            return await self._rest(method, path, json_body=json_body, retry_auth=False)
+        if status >= 400:
+            raise CoveAlulaError(f"{method} {path} -> HTTP {status}: {text[:300]}")
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
 
     async def async_get_self(self) -> dict:
         return await self._rest("GET", "/rest/v1/self")
@@ -604,7 +618,10 @@ class CoveAlulaClient:
         token = await self._valid_access_token()
         headers = {"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT}
         self._connected.clear()
-        self._ws = await session.ws_connect(WS_URL, headers=headers, heartbeat=30)
+        try:
+            self._ws = await session.ws_connect(WS_URL, headers=headers, heartbeat=30)
+        except NETWORK_ERRORS as err:
+            raise CoveAlulaError(f"websocket connect network error: {err!r}") from err
         _LOGGER.debug("Cove/Alula websocket connected (awaiting server ready frame)")
 
     async def _ws_loop(self) -> None:

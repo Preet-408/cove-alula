@@ -29,6 +29,7 @@ from .const import (
     get_setting,
 )
 from .covealula import (
+    NETWORK_ERRORS,
     CoveAlulaAuthError,
     CoveAlulaClient,
     CoveAlulaError,
@@ -168,8 +169,10 @@ class CoveAlulaCoordinator(DataUpdateCoordinator[dict[str, PanelState]]):
         except CoveAlulaAuthError as err:
             # Genuinely bad credentials (re-login also failed): ask the user to re-auth
             raise ConfigEntryAuthFailed(f"Cove/Alula authentication failed: {err}") from err
-        except (CoveAlulaError, TimeoutError) as err:
-            # ConfigEntryNotReady makes HA retry setup with backoff instead of giving up
+        except (CoveAlulaError, *NETWORK_ERRORS) as err:
+            # ConfigEntryNotReady makes HA retry setup with backoff instead of giving up.
+            # NETWORK_ERRORS is a backstop: a DNS/connection failure at boot (Dec 10, 2026)
+            # escaped this handler and left the entry in setup_error until a manual reload.
             raise ConfigEntryNotReady(f"Cove/Alula setup failed: {err}") from err
 
         self.entry.async_create_background_task(

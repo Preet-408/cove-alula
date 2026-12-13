@@ -8,6 +8,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). T
 kept in sync with the headings below — HACS installs the latest GitHub release and shows
 its notes, so each release's section is what users read before updating.
 
+## [1.5.1] - 2026-12-13 (Preet-408 fork)
+### Fixed
+- Network failures (DNS timeouts, refused or reset connections, socket timeouts) during sign-in, API calls or the live connection are now treated as temporary. At startup Home Assistant retries setup with backoff instead of leaving the entry in `setup_error` until a manual reload; while running, the last known state is kept. A network failure never triggers a re-login prompt.
+
+### Added
+- `tests/test_network_errors.py`: 12 cases (sign-in, REST and websocket × DNS, disconnect, reset, timeout).
+
 ## [1.5.0] - 2026-11-21 (Preet-408 fork)
 ### Fixed
 - Zone types now come from the panel's own zone configuration: `alarmType` (Water Level → moisture, Low Temperature → cold, ...) and `deviceType` (PIR → motion, Glass Break → sound). zoneStatus's numeric `deviceType` (0) no longer overwrites the real type string. Names are only a fallback.
